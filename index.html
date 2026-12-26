@@ -1629,23 +1629,49 @@ function newRun(){
 }
 
 /* ---- player -------------------------------------------------------------- */
+/* FREE-PLAY HELP (2026-12-25). `s.assist` is set by the page in Free only (0/absent = the paid rules, untouched):
+   1 = up/down finds the ladder beside you, and a ladder top is floor to walk across; 2 = the same, by swipe.
+   Measured before: 8 of 49 up-swipes within 3 tiles of a ladder climbed it; walking across a ladder top fell a floor. */
+const SEEK=3;
+function holeTop(s,p,ny){
+  const fr=Math.floor((ny+PH)/TS), top=fr*TS;
+  if(p.y+PH>top+2) return null;
+  for(let c=Math.floor(p.x/TS);c<=Math.floor((p.x+PW-1)/TS);c++)
+    if(lad(s,c,fr) && (sol(s,c-1,fr)||sol(s,c+1,fr))) return top-PH;
+  return null;
+}
+function seekLadder(s,p,up){
+  const fr=Math.floor((p.y+PH)/TS), cc=Math.floor((p.x+PW/2)/TS);
+  const leads=function(c){ return up ? lad(s,c,fr-1)&&lad(s,c,fr-2)&&lad(s,c,fr-3) : lad(s,c,fr); };
+  for(let n=0;n<=SEEK;n++) for(const d of [p.face,-p.face]) if(leads(cc+d*n)) return n===0?0:d;
+  return 0;
+}
 function stepPlayer(s,dt,ev){
   const p=s.p;
+  let L=s.inL, R=s.inR, U=s.inU, Dn=s.inD, hole=null;
   const cc=Math.floor((p.x+PW/2)/TS);
   const midR=Math.floor((p.y+PH/2)/TS);
   const footR=Math.floor((p.y+PH)/TS);
   const onLadderTile = lad(s,cc,midR)||lad(s,cc,footR);
 
+  if(s.assist && !p.climbing && p.onGround && !p.ride && (U||Dn) && !L && !R){
+    const d=seekLadder(s,p,U); if(d){ L=d<0; R=d>0; U=Dn=false; } }
+  if(s.assist===2 && p.climbing && (L||R) && !U && !Dn){        /* swiped sideways early: finish the climb first */
+    const nx=p.x+(L?-1:1)*WALK*dt, cx=Math.floor((L?nx:nx+PW-1)/TS);
+    if(!sol(s,cx,Math.floor((p.y+PH+1)/TS)) && !hitsSolid(s,p.x,p.y+6)){
+      const v=(p.cdir||-1), py=p.y+v*CLIMB*dt, m=Math.floor((py+PH/2)/TS), f=Math.floor((py+PH)/TS);
+      if((lad(s,cc,m)||lad(s,cc,f)) && !hitsSolid(s,p.x,py)){ if(v<0) U=true; else Dn=true; L=R=false; } } }
   /* enter / leave the ladder */
-  if(!p.climbing && onLadderTile && (s.inU||s.inD)){
-    if(s.inU ? lad(s,cc,midR)||lad(s,cc,footR-1) : lad(s,cc,footR)){
+  if(!p.climbing && onLadderTile && (U||Dn)){
+    if(U ? lad(s,cc,midR)||lad(s,cc,footR-1) : lad(s,cc,footR)){
       p.climbing=true; p.vy=0; p.x=cc*TS+(TS-PW)/2; }
   }
   if(p.climbing && !onLadderTile) p.climbing=false;
 
   if(p.climbing){
     let vy=0;
-    if(s.inU) vy=-CLIMB; else if(s.inD) vy=CLIMB;
+    if(U) vy=-CLIMB; else if(Dn) vy=CLIMB;
+    if(vy) p.cdir=Math.sign(vy);
     let ny=p.y+vy*dt;
     const nMid=Math.floor((ny+PH/2)/TS), nFoot=Math.floor((ny+PH)/TS);
     /* stop AT the top of the ladder run so you can step off onto the girder
@@ -1658,8 +1684,8 @@ function stepPlayer(s,dt,ev){
        (it would hover on the ladder for good). So when the column we are stepping
        into has a girder under us, SNAP to standing height first, then move.
        Found by verify-rivets — this stranded half of SPLIT RIG. */
-    if(s.inL||s.inR){
-      const dir=s.inL?-1:1, nx=p.x+dir*WALK*dt;
+    if(L||R){
+      const dir=L?-1:1, nx=p.x+dir*WALK*dt;
       /* test the LEADING EDGE column, not the centre: the box straddles the next
          column well before its centre crosses, and a centre test left the bot
          wedged against the girder it was trying to step onto. */
@@ -1674,7 +1700,7 @@ function stepPlayer(s,dt,ev){
     p.ride=null;
   } else {
     /* horizontal */
-    let dir=0; if(s.inL) dir-=1; if(s.inR) dir+=1;
+    let dir=0; if(L) dir-=1; if(R) dir+=1;
     if(dir){ p.face=dir; p.walkT+=dt;
       const nx=p.x+dir*WALK*dt;
       if(!hitsSolid(s,nx,p.y)) p.x=nx;
@@ -1688,8 +1714,10 @@ function stepPlayer(s,dt,ev){
     /* gravity */
     p.vy=Math.min(MAXFALL, p.vy+GRAV*dt);
     let ny=p.y+p.vy*dt;
+    if(s.assist && !Dn && p.vy>=0) hole=holeTop(s,p,ny);
     if(p.vy>=0){
-      if(hitsSolid(s,p.x,ny)){
+      if(hole!==null){ p.y=hole; p.vy=0; p.onGround=true; p.ride=null; }
+      else if(hitsSolid(s,p.x,ny)){
         /* land on the girder */
         let gy=p.y; while(!hitsSolid(s,p.x,gy+1) && gy<ny+TS) gy+=1;
         p.y=gy; p.vy=0; p.onGround=true; p.ride=null;
@@ -1705,7 +1733,7 @@ function stepPlayer(s,dt,ev){
       } else { p.y=ny; p.onGround=false; p.ride=null; }
     }
     /* still standing? */
-    if(p.onGround && !p.ride){
+    if(p.onGround && !p.ride && hole===null){
       const c0=Math.floor(p.x/TS), c1=Math.floor((p.x+PW-1)/TS), br=Math.floor((p.y+PH)/TS);
       if(!sol(s,c0,br)&&!sol(s,c1,br)&&!liftUnder(s,p.x,p.y,0)) p.onGround=false;
     }
@@ -1957,7 +1985,17 @@ if(!HEADLESS){
   /* EVERY run the page builds is dealt from today's seed (the daily-seed layer, fb-seed, is in <head>
        so FB_SEED exists before this line runs). A bare newRun() — the old restart() and the run built
        at load — carried on the previous run's stream: the free player never got today's challenge. */
-  function freshRun(){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(); }
+  const isPaid=()=>document.body.classList.contains('mode-paid');
+  const swipes=()=>document.documentElement.classList.contains('fb-swipe');
+  let moved=false, latch=null, latchT=0, latchY=0, latchOn=false;
+  function freshRun(){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return helped(newRun()); }
+  function helped(r){ moved=false; latch=null; r.assist=isPaid()?0:1; return r; }
+  /* THE VIEW (2026-12-25): in Free, a screen taller than the rig shows its full height and follows the Bot
+     sideways, so the board fills an upright phone (the Bot was 10 px tall). Paid and laptops: the whole rig. */
+  let VW=RUN.w, camX=0;
+  function setView(w){ w=Math.round(w/2)*2; if(w===VW) return; VW=w; cv.width=VW*SS;
+    ctx.setTransform(SS,0,0,SS,0,0); ctx.imageSmoothingEnabled=false; cv.style.aspectRatio=VW+'/'+RUN.h; camX=camGoal(); }
+  function camGoal(){ return Math.max(0,Math.min(RUN.w-VW, s.p.x+PW/2-VW/2+s.p.face*VW*0.12)); }
   let s=freshRun(), active=true, prevPhase='play', t=0;
 
   document.body.classList.add((RUN.w/RUN.h) < 1 ? 'is-portrait' : 'is-landscape');
@@ -1973,7 +2011,8 @@ if(!HEADLESS){
       const px=(parseFloat(cs.paddingLeft)||0)+(parseFloat(cs.paddingRight)||0);
       const py=(parseFloat(cs.paddingTop)||0)+(parseFloat(cs.paddingBottom)||0);
       return { width:Math.max(0,host.clientWidth-px), height:Math.max(0,host.clientHeight-py) }; })();
-    const ar=RUN.w/RUN.h; let w=box.width, h=w/ar; if(h>box.height){ h=box.height; w=h*ar; }
+    setView(!isPaid() && box.width>0 && box.height>0 ? Math.max(212,Math.min(RUN.w,RUN.h*box.width/box.height)) : RUN.w);
+    const ar=VW/RUN.h; let w=box.width, h=w/ar; if(h>box.height){ h=box.height; w=h*ar; }
     cv.style.width=Math.max(80,Math.floor(w))+'px'; cv.style.height=Math.max(44,Math.floor(h))+'px'; }
   addEventListener('resize',fitCanvas); fitCanvas(); setTimeout(fitCanvas,120);
 
@@ -2254,7 +2293,37 @@ if(!HEADLESS){
   }
 
   /* ---- the build: every rivet pulled flies to the FinnBot in the corner ---- */
-  const BX=RUN.w-22, BY=2, PER_SCREEN=12;
+  const BY=2, PER_SCREEN=12; let BX=RUN.w-22;            /* the corner of the VIEW */
+  /* the Bot you are building talks as it grows (Free): feet first, so each line is the part just riveted on */
+  const SAYS=['','I have toes!','Legs! I can stand.','Ooh, that tickles.','Hands! Hug?','A heart! Thump thump.','Shoulders. Very smart.',
+              'A chin! What is it for?','Teeth! Grrr. Sorry.','Is it dark, or is it me?','I can see you! Hello!','One more. Do my hair!'];
+  let sayN=0, sayT=-1e9;
+  function drawSay(){
+    const n=PER_SCREEN-s.rivets.length; if(n!==sayN){ sayN=n; sayT=t; }
+    if(!s.assist || s.beat || !SAYS[n] || t-sayT>2600) return;
+    ctx.font='9px ui-monospace,monospace'; const w=ctx.measureText(SAYS[n]).width+10, x=BX+17-w, y=BY+BOT.h+5;
+    ctx.fillStyle=INK; ctx.fillRect(x-1,y-1,w+2,16); ctx.fillStyle=CREAM; ctx.fillRect(x,y,w,14); ctx.fillRect(BX+6,y-3,5,3);
+    ctx.fillStyle=INK; ctx.fillText(SAYS[n],x+5,y+10); }
+  /* THE FIRST RIVET IS SHOWN (Free, stage 1, until one is pulled): along the floor, up the ladder, back along the beam */
+  function guideDir(){
+    if(!s.assist || s.stage!==1 || s.rivets.length!==PER_SCREEN || s.beat || !active) return null;
+    const p=s.p, c=Math.floor((p.x+PW/2)/TS), fy=p.y+PH;
+    if(p.climbing) return c===15 && fy>14*TS ? (fy>15*TS+3?'u':'l') : null;
+    if(fy>16*TS) return c===15?'u':c<15?'r':'l';
+    return fy>12*TS ? (c>7?'l':'r') : null; }
+  function drawGuide(){
+    const d=guideDir(); if(!d) return;
+    const x=s.p.x+PW/2, y=s.p.y+PH/2, dx=d==='l'?-1:d==='r'?1:0, dy=d==='u'?-1:0, k=reduce?0:(t/45)%12;
+    const tri=(cx,cy,z)=>{ ctx.beginPath(); ctx.moveTo(cx+dx*z,cy+dy*z); ctx.lineTo(cx-dx*z+dy*z,cy-dy*z+dx*z); ctx.lineTo(cx-dx*z-dy*z,cy-dy*z-dx*z); ctx.fill(); };
+    ctx.fillStyle='#ffe066'; for(let i=0;i<4;i++){ ctx.globalAlpha=1-i*0.2; tri(x+dx*(16+i*12+k),y+dy*(16+i*12+k),4); } ctx.globalAlpha=1;
+    const w=54, bx=Math.max(camX+3,Math.min(camX+VW-w-3, dy? x+12 : x-w/2)), by=dy? y-4 : y-30;
+    ctx.fillStyle=INK; ctx.fillRect(bx-1,by-1,w+2,18); ctx.fillStyle='#ffe066'; ctx.fillRect(bx,by,w,16);
+    ctx.fillStyle=INK; ctx.font='bold 10px ui-monospace,monospace'; ctx.fillText(swipes()?'SWIPE':'PRESS',bx+5,by+11); tri(bx+w-10,by+8,4); }
+  /* rivets outside the view: a gold pointer at the edge, on their own floor */
+  function drawEdges(){
+    if(VW>=RUN.w) return; ctx.fillStyle='#ffd23f';
+    for(const it of s.rivets){ const x=it.c*TS+8-camX, y=it.r*TS+9, d=x<-4?-1:x>VW+4?1:0; if(!d) continue;
+      const e=d<0?3:VW-3; ctx.beginPath(); ctx.moveTo(e,y); ctx.lineTo(e-d*5,y-4); ctx.lineTo(e-d*5,y+4); ctx.fill(); } }
   let seen=null, seenStage=-1, flash=0; const flyers=[];
   function trackRivets(){
     const now=new Set(s.rivets.map(it=>it.c+','+it.r));
@@ -2266,7 +2335,7 @@ if(!HEADLESS){
   function drawFlyers(){
     for(let i=flyers.length-1;i>=0;i--){ const f=flyers[i], u=(t-f.t0)/420;
       if(u>=1){ flyers.splice(i,1); flash=t; continue; }
-      const e=u*u*(3-2*u), tx=BX+8, ty=BY+14;
+      const e=u*u*(3-2*u), tx=camX+BX+8, ty=BY+14;
       const x=f.x0+(tx-f.x0)*e, y=f.y0+(ty-f.y0)*e-Math.sin(u*Math.PI)*36;
       blit(RIVET,x-3,y-3,6,6); }
   }
@@ -2282,42 +2351,66 @@ if(!HEADLESS){
 
   function banner(txt,sub,bot){
     ctx.textAlign='center';
-    ctx.fillStyle='rgba(16,12,30,.78)'; ctx.fillRect(0,RUN.h/2-34,RUN.w,68);
-    ctx.fillStyle='#f2c230'; ctx.fillRect(0,RUN.h/2-34,RUN.w,2); ctx.fillRect(0,RUN.h/2+32,RUN.w,2);
+    ctx.fillStyle='rgba(16,12,30,.78)'; ctx.fillRect(0,RUN.h/2-34,VW,68);
+    ctx.fillStyle='#f2c230'; ctx.fillRect(0,RUN.h/2-34,VW,2); ctx.fillRect(0,RUN.h/2+32,VW,2);
     if(bot){ const hop=reduce?0:Math.abs(Math.sin(t/160))*4;
-      blit(BOT,RUN.w/2-200,RUN.h/2-22-hop,32,42,false,BOT_LIT); blit(BOT,RUN.w/2+168,RUN.h/2-22-hop,32,42,true,BOT_LIT); }
-    ctx.fillStyle=AMBER; ctx.font='bold 20px ui-monospace,monospace';
-    ctx.fillText(txt,RUN.w/2,RUN.h/2-2);
-    if(sub){ ctx.fillStyle=CREAM; ctx.font='12px ui-monospace,monospace'; ctx.fillText(sub,RUN.w/2,RUN.h/2+18); }
+      if(VW<450) blit(BOT,VW/2-16,RUN.h/2-80-hop,32,42,false,BOT_LIT);
+      else { blit(BOT,VW/2-200,RUN.h/2-22-hop,32,42,false,BOT_LIT); blit(BOT,VW/2+168,RUN.h/2-22-hop,32,42,true,BOT_LIT); } }
+    ctx.fillStyle=AMBER; ctx.font='bold '+Math.min(20,Math.floor(VW/(txt.length*0.64)))+'px ui-monospace,monospace';
+    ctx.fillText(txt,VW/2,RUN.h/2-2);
+    if(sub){ ctx.fillStyle=CREAM; ctx.font=(VW<450?10:12)+'px ui-monospace,monospace'; ctx.fillText(sub,VW/2,RUN.h/2+18); }
     ctx.textAlign='left';
   }
   function draw(){
     trackRivets();
+    const goal=camGoal(); camX=(reduce||Math.abs(goal-camX)>VW)?goal:camX+(goal-camX)*0.1; BX=VW-22;
+    ctx.save(); ctx.translate(-snap(camX),0);
     bg(); drawGrid(); drawLifts(); drawRivets(); drawCans();
     for(const k of s.clankers) drawClanker(k);
     if(s.crane && s.crane.out) drawCrane(s.crane);
     else if(s.crane) drawCage();
     drawHero();
     if(flyers.length) drawFlyers();
+    drawGuide();
+    ctx.restore();
+    drawEdges();
     ctx.fillStyle='rgba(253,243,231,.62)'; ctx.font='9px ui-monospace,monospace';
     ctx.fillText('STAGE '+s.stage+' · '+s.screenName,4,10);
-    drawBuild();
+    drawBuild(); drawSay();
     if(s.freezeMs>0){ ctx.fillStyle='#ffb3d6'; ctx.font='9px ui-monospace,monospace';
-      ctx.textAlign='center'; ctx.fillText('$OIL — CLOCK HELD',RUN.w/2,10); ctx.textAlign='left'; }
-    if(s.beat==='clear') banner('BOT BUILT · RIG CLEAR','TIME BONUS  +'+Math.max(0,s.timeLeft),true);
-    if(s.beat==='dying') banner('SCRAPPED','',false);
+      ctx.textAlign='center'; ctx.fillText(s.assist?'CLOCK STOPPED':'$OIL — CLOCK HELD',VW/2,VW<450?22:10); ctx.textAlign='left'; }
+    if(s.beat==='clear') banner('BOT BUILT · RIG CLEAR',(s.assist?'“Hello! I am new.”  +':'TIME BONUS  +')+Math.max(0,s.timeLeft),true);
+    if(s.beat==='dying') banner('SCRAPPED',s.assist&&s.lives>1?'Dust off. Build it again!':'',false);
   }
 
   /* ---------------- input: 4-way d-pad LEFT + round JUMP RIGHT ------------- */
   const flag={l:false,r:false,u:false,d:false,j:false};
   function apply(){ if(!active){ s.inL=s.inR=s.inU=s.inD=s.inJump=false; return; }
-    s.inL=flag.l; s.inR=flag.r; s.inU=flag.u; s.inD=flag.d; s.inJump=flag.j; }
+    s.inL=flag.l; s.inR=flag.r; s.inU=flag.u; s.inD=flag.d; s.inJump=flag.j;
+    if(s.assist) s.assist=swipes()?2:1;
+    if(latch) followLatch(); }
+  /* A FLICK IS ENOUGH (Free, by swipe): a quick flick left/right runs on until the board is touched again; a flick
+     up/down takes the ladder to the next floor. Holding the finger still works as before. */
+  function followLatch(){
+    if(!s.assist || s.beat || flag.l||flag.r||flag.u||flag.d){ latch=null; return; }
+    const p=s.p;
+    if(latch==='l'||latch==='r'){ if(p.climbing && !latchOn) latchOn=true; s.inL=latch==='l'; s.inR=latch==='r'; return; }
+    const fy=p.y+PH, br=Math.floor((fy+1)/TS), c=Math.floor((p.x+PW/2)/TS);
+    if(p.climbing){ if(!latchOn){ latchOn=true; latchY=fy; }
+      if(Math.abs(fy-latchY)>12 && Math.abs(fy-br*TS)<=3 && (sol(s,c-1,br)||sol(s,c+1,br))){ latch=null; return; } }
+    else if(latchOn || t-latchT>1200){ latch=null; return; }
+    s.inU=latch==='u'; s.inD=latch==='d'; }
   function bind(id,k){ const el=document.getElementById(id); if(!el)return;
-    const on=e=>{e.preventDefault(); el.classList.add('on'); flag[k]=true;},
-          off=e=>{e.preventDefault(); el.classList.remove('on'); flag[k]=false;};
+    let t0=0;
+    const on=e=>{e.preventDefault(); el.classList.add('on'); flag[k]=true; t0=t; if(k!=='j') latch=null;},
+          off=e=>{e.preventDefault(); el.classList.remove('on');
+            if(flag[k] && k!=='j' && s.assist && swipes() && (k==='u'||k==='d'||t-t0<260)){
+              latch=k; latchT=t; latchOn=s.p.climbing; latchY=s.p.y+PH; }
+            flag[k]=false;};
     el.addEventListener('pointerdown',on); el.addEventListener('pointerup',off);
     el.addEventListener('pointerleave',off); el.addEventListener('pointercancel',off); }
   bind('padU','u'); bind('padD','d'); bind('padL','l'); bind('padR','r'); bind('padFire','j');
+  cv.addEventListener('pointerdown',()=>{ if(latch==='l'||latch==='r') latch=null; });
   const KEYS={ArrowUp:'u',ArrowDown:'d',ArrowLeft:'l',ArrowRight:'r',Up:'u',Down:'d',Left:'l',Right:'r',
               w:'u',s:'d',a:'l',d:'r',W:'u',S:'d',A:'l',D:'r'};
   addEventListener('keydown',e=>{
@@ -2330,10 +2423,10 @@ if(!HEADLESS){
   addEventListener('blur',()=>{ flag.l=flag.r=flag.u=flag.d=flag.j=false; });
 
   /* ---------------- engine contract ---------------- */
-  function startRun(){ s=freshRun(); active=true; prevPhase='play';
+  function startRun(){ fitCanvas(); s=freshRun(); active=true; prevPhase='play';
     rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ s=freshRun(); active=false; }
-  function resumeFree(){ s=freshRun(); active=true; prevPhase='play'; overO.classList.remove('show'); }
+  function idleForPaid(){ fitCanvas(); s=freshRun(); active=false; }
+  function resumeFree(){ fitCanvas(); s=freshRun(); active=true; prevPhase='play'; overO.classList.remove('show'); }
   window.RIVETBOTEngine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s };
   function endRun(){ active=false; syncHUD();
     const res={ score:s.score, stage:s.stage, rivets:s.rivetsGot, timeMs:s.timeMs };
@@ -2343,7 +2436,8 @@ if(!HEADLESS){
   /* ---------------- loop ---------------- */
   let last=performance.now(), acc=0; const TICK=1000/60;
   function frame(now){ let dt=now-last; last=now; if(!(dt>0))dt=0; if(dt>200)dt=200; t+=dt;   /* 2026-11-22: a first frame stamped before `last` gave dt<0 -> t<0 -> sprite 'r-1' -> blit threw -> loop dead (check-boot) */
-    if(active && s.phase!=='dead' && !rulesO.classList.contains('show')){
+    if(flag.l||flag.r||flag.u||flag.d||flag.j||isPaid()) moved=true;      /* Free: the rig waits for your first move */
+    if(active && moved && s.phase!=='dead' && !rulesO.classList.contains('show')){
       acc+=dt; let guard=0;
       while(acc>=TICK && s.phase!=='dead' && guard<6){ acc-=TICK; apply();
         const ev=stepGame(s,TICK);
